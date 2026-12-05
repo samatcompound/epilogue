@@ -1,0 +1,11 @@
+import assert from 'node:assert/strict';
+import {qualify} from './qualification.mjs';
+const yes={instrument:'shares',owner:'individual',usPerson:'yes',account:'taxable',issuer:'delaware_c_corp',fullyPaid:'yes',encumbered:'no',relatedToBuyer:'no',documents:'yes',priorLoss:'no',companyStatus:'stalled'};
+assert.equal(qualify(yes).outcome,'prequalified');
+assert.equal(qualify({...yes,instrument:'safe'}).outcome,'unsupported');
+assert.equal(qualify({...yes,issuer:'unknown'}).outcome,'needs_review');
+assert.equal(qualify({...yes,encumbered:'yes'}).outcome,'needs_review');
+assert.equal(qualify({...yes,priorLoss:'yes'}).outcome,'needs_review');
+assert.equal(qualify({}).outcome,'needs_review');
+assert.equal(qualify({...yes,instrument:'safe',owner:'spv'}).reasons.length,2);
+console.log('Passed 7 qualification checks.');
