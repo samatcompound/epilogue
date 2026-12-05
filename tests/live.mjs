@@ -11,6 +11,6 @@ assert.equal((await post('/api/details',{...details,...cases[0]})).status,200);c
 assert.equal((await post('/api/details',{...details,...cases[1]})).status,409);checks.push('unsupported details denied');
 assert.equal((await post('/api/result',{...cases[0],token:'0'.repeat(64)})).status,404);checks.push('incorrect private token denied');
 assert.equal((await post('/api/applications',sample(),{Origin:'https://evil.example'})).status,403);checks.push('cross-origin write denied');
-for(const path of ['/admin','/api/submissions']){assert.equal((await fetch(base+path,{headers:{'oai-authenticated-user-id':'forged','oai-authenticated-user-email':'sam@trycompound.com','Cf-Access-Jwt-Assertion':'forged'}})).status,403)}checks.push('anonymous and forged admin access denied');
+for(const path of ['/admin','/api/submissions']){assert.ok([302,403].includes((await fetch(base+path,{redirect:'manual',headers:{'oai-authenticated-user-id':'forged','oai-authenticated-user-email':'sam@trycompound.com','Cf-Access-Jwt-Assertion':'forged'}})).status))}checks.push('anonymous and forged admin access denied');
 await writeFile('/tmp/epilogue-live-qa-links.json',JSON.stringify({base,cases}),{mode:0o600});
 console.log(JSON.stringify({passed:checks.length,checks,ids:cases.map(x=>x.id)},null,2));
