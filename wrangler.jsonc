@@ -15,7 +15,9 @@
   "vars": {
     "EPILOGUE_BRIDGE_URL": "https://naytmpjcvbbqgkapxuou.supabase.co/functions/v1/epilogue-cloudflare",
     "ADMIN_EMAIL": "sam@trycompound.com",
-    "ENVIRONMENT": "production"
+    "ENVIRONMENT": "production",
+    "ACCESS_ISSUER": "https://summer-pond-8ea8.cloudflareaccess.com",
+    "ACCESS_AUD": "f4fb8ae682309c3e55406159f956e14851b11827967ce94c46360fda2615b11c"
   },
   "ratelimits": [
     {
@@ -34,7 +36,9 @@
       "vars": {
         "EPILOGUE_BRIDGE_URL": "https://naytmpjcvbbqgkapxuou.supabase.co/functions/v1/epilogue-cloudflare",
         "ADMIN_EMAIL": "sam@trycompound.com",
-        "ENVIRONMENT": "staging"
+        "ENVIRONMENT": "staging",
+        "ACCESS_ISSUER": "https://summer-pond-8ea8.cloudflareaccess.com",
+        "ACCESS_AUD": "f4fb8ae682309c3e55406159f956e14851b11827967ce94c46360fda2615b11c"
       },
       "ratelimits": [
         {
