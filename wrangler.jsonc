@@ -49,7 +49,14 @@
             "period": 60
           }
         }
-      ]
+      ],
+      "routes": []
     }
-  }
+  },
+  "routes": [
+    {
+      "pattern": "epilogue.trycompound.com",
+      "custom_domain": true
+    }
+  ]
 }

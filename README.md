@@ -4,10 +4,11 @@ Company-controlled Cloudflare Worker and Supabase intake application.
 
 ## Deployments
 
-- Production: https://epilogue.sam-6f3.workers.dev
+- Production: https://epilogue.trycompound.com
+- Alternate production URL: https://epilogue.sam-6f3.workers.dev
 - Staging: https://epilogue-staging.sam-6f3.workers.dev
 - Operator inbox: append `/admin` to either origin.
-- Intended custom domain: `epilogue.trycompound.com`. DNS has not been changed.
+- Custom domain connected December 5, 2026. DNS is managed by Cloudflare; registration remains at GoDaddy.
 
 GitHub `main` is connected to the production Worker. Cloudflare installs dependencies and runs `npx wrangler deploy` from the repository root; Wrangler bundles the TypeScript and uploads public assets. No separate framework build is required. Before pushing application changes, run `npm ci` and `npm test`. Deploy staging with `npx wrangler deploy --env staging` and run `npm run test:live` before production.
 
@@ -23,7 +24,7 @@ The browser receives a private high-entropy capability link. Only its hash is st
 
 Cloudflare Access application `Epilogue operator` protects `/admin` and `/api/submissions` on both Worker hostnames. Policy `Epilogue owner only` permits only `sam@trycompound.com`. The Worker independently checks the signed JWT issuer, audience, expiration, algorithm, and email. Forged identity headers are rejected. HTTP-only cookies are enabled. Public investor forms require no login.
 
-Before adding the custom domain, add its two protected administrator paths to the same Access application, retaining the existing paths. Never configure public bypass for the administrator endpoints. Do not enable Worker-wide login on the public intake Worker.
+The custom domain’s `/admin` and `/api/submissions` paths are protected by the same Access application, alongside the existing production and staging paths. Never configure public bypass for the administrator endpoints. Do not enable Worker-wide login on the public intake Worker.
 
 ## Secrets
 
@@ -52,6 +53,6 @@ Cloudflare logs are enabled. Application error logs exclude investor payloads an
 
 Use `npx wrangler deployments list --env staging --json` (omit the environment for production) to identify a tested version, then `npx wrangler rollback VERSION --env staging --message 'reason'`. A rollback restores code/configuration for that version, not database data. Check required secrets and Access settings before choosing the target. Verify `/health` and a saved test result after rollback. Staging rollback was exercised during migration and the current version restored afterward.
 
-## DNS next step
+## DNS configuration
 
-No nameservers or custom-domain records were changed. Prepare and compare the complete existing DNS inventory before moving DNS to Cloudflare. Preserve the current website and all Google Workspace records. Add the custom domain only after DNS and authentication-path setup are reviewed. Do not use the former ChatGPT Sites CNAME/TXT instructions for this deployment.
+Nameservers are `coco.ns.cloudflare.com` and `tosana.ns.cloudflare.com`. All 13 existing website and email records were compared with GoDaddy and preserved, including the SPF include record missed by the initial scan. Root, www, and _domainconnect remain DNS only. Epilogue uses a Worker Custom Domain, recorded in wrangler.jsonc; staging explicitly has no custom routes. HTTPS, public page, health endpoint, administrator sign-in redirects, existing Vercel website, Google MX records, and SPF include resolution were verified after activation. No email delivery test was performed; Gmail sender setup remains deferred.
