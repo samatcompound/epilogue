@@ -13,6 +13,7 @@ export function createHandler({hashes, url, serviceKey, request = fetch}) {
   const table = hashes[await digest(r.headers.get('Authorization')?.replace(/^Bearer /,'') || '')];
   if(!table) return respond({error:'Unauthorized'},401);
   const documentsTable = table.replace(/_submissions$/, '_documents');
+  const billingTable = table.replace(/_submissions$/, '_billing_setups');
   const bucket = documentsTable.replaceAll('_','-');
   const headers = {apikey:serviceKey, Authorization:'Bearer '+serviceKey, 'Content-Type':'application/json'};
   async function db(tableName, query, method='GET', value) {
@@ -33,6 +34,18 @@ export function createHandler({hashes, url, serviceKey, request = fetch}) {
   }
   try {
    const x = await r.json();
+   if(x.action?.startsWith('billing_') && table !== 'epilogue_staging_submissions') throw new RequestError(409,'Billing is currently available for staging tests only.');
+   if(x.action === 'billing_lookup' || x.action === 'billing_confirmed') {
+    if(!uuid(x.id)||!uuid(x.requestId)||!/^cs_test_[a-zA-Z0-9]+$/.test(x.sessionId||''))throw new RequestError(400,'Invalid billing reference.');
+    const selector=`?submission_id=eq.${x.id}&request_id=eq.${x.requestId}&stripe_session_id=eq.${x.sessionId}`;
+    const record=(await db(billingTable,selector+'&select=*'))[0];
+    if(!record)throw new RequestError(404,'Billing setup not found.');
+    if(x.action==='billing_lookup')return respond({billing:record});
+    if(x.customerId!==record.stripe_customer_id||!/^seti_[a-zA-Z0-9]+$/.test(x.setupIntentId||'')||!/^pm_[a-zA-Z0-9]+$/.test(x.paymentMethodId||''))throw new RequestError(409,'Billing confirmation did not match.');
+    if(record.status==='ready')return respond({saved:true});
+    await db(billingTable,selector+'&status=eq.pending','PATCH',{status:'ready',stripe_setup_intent_id:x.setupIntentId,stripe_payment_method_id:x.paymentMethodId,confirmed_at:new Date().toISOString()});
+    return respond({saved:true});
+   }
    if(x.action === 'list') {
     const submissions = await db(table,'?select=id,email,answers,outcome,reason_codes,created_at,details,status&order=created_at.desc&limit=200');
     return respond({submissions});
@@ -59,6 +72,35 @@ export function createHandler({hashes, url, serviceKey, request = fetch}) {
    if(!old) throw new RequestError(404,'Invalid details link.');
    if(x.action === 'result') return respond(old);
    if(old.outcome === 'unsupported') throw new RequestError(409,'This submission is not currently supported.');
+   if(['billing_context','billing_begin','billing_save','billing_restart'].includes(x.action)) {
+    const application=(await db(table,query+'&select=email,details_submitted_at,outcome'))[0];
+    if(application.email!=='qa@example.com'||!application.details_submitted_at||application.outcome!=='prequalified')throw new RequestError(409,'Test checkout requires a prequalified synthetic QA submission with transaction details.');
+    const selector=`?submission_id=eq.${id}`;
+    let record=(await db(billingTable,selector+'&select=*'))[0];
+    if(x.action==='billing_begin' && !record){
+     if(x.consentVersion!=='2026-12-07.test')throw new RequestError(400,'Confirm test card storage before continuing.');
+     try{record=(await db(billingTable,'','POST',{submission_id:id,request_id:crypto.randomUUID(),consent_version:x.consentVersion}))[0];}
+     catch(error){if(!error.conflict)throw error;record=(await db(billingTable,selector+'&select=*'))[0];}
+    }
+    if(x.action==='billing_save'||x.action==='billing_restart'){
+     if(!record||record.request_id!==x.requestId)throw new RequestError(409,'Billing setup changed. Refresh and try again.');
+     if(record.status==='ready')return respond({billing:record});
+     let patch;
+     if(x.action==='billing_restart'){
+      if(record.stripe_session_id!==x.sessionId||!record.stripe_session_id)throw new RequestError(409,'Billing setup could not be restarted.');
+      patch={request_id:crypto.randomUUID(),started_at:new Date().toISOString(),stripe_session_id:null};
+     }else if(x.step==='customer'&&/^cus_[a-zA-Z0-9]+$/.test(x.customerId||'')){
+      if(record.stripe_customer_id&&record.stripe_customer_id!==x.customerId)throw new RequestError(409,'Customer already assigned.');
+      patch={stripe_customer_id:x.customerId};
+     }else if(x.step==='session'&&/^cs_test_[a-zA-Z0-9]+$/.test(x.sessionId||'')){
+      if(record.stripe_session_id&&record.stripe_session_id!==x.sessionId)throw new RequestError(409,'Checkout already assigned.');
+      patch={stripe_session_id:x.sessionId};
+     }else throw new RequestError(400,'Invalid billing update.');
+     const updated=await db(billingTable,selector+'&request_id=eq.'+record.request_id+'&status=eq.pending','PATCH',patch);
+     record=updated[0]||(await db(billingTable,selector+'&select=*'))[0];
+    }
+    return respond({email:application.email,billing:record||null});
+   }
    if(x.action === 'details') {
     await db(table,query,'PATCH',{details:x.details,details_submitted_at:new Date().toISOString()});
     return respond({saved:true});

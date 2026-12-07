@@ -29,3 +29,9 @@ test('document routes validate input and forward only authorized metadata',async
  for(const operation of ['documents','download'])assert.equal((await worker.fetch(post('/api/submissions',{id:x.id,documentId:x.documentId,operation},{'Cf-Access-Jwt-Assertion':'forged'}),env)).status,403);
  }finally{globalThis.fetch=original;}
 });
+
+test('test billing and webhook routes remain closed without credentials',async()=>{
+ for(const path of ['/api/billing/setup','/api/billing/status','/api/stripe/webhook'])assert.equal((await worker.fetch(post(path,{...sample(),consent:true}),env)).status,503);
+ assert.equal((await worker.fetch(post('/api/billing/setup',sample(),{Origin:'https://evil.invalid'}),env)).status,403);
+ const html=await (await worker.fetch(new Request('https://test.invalid/next-steps'),env)).text();assert.equal(html.includes('id="billing-test"'),false);
+});

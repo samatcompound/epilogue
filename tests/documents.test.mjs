@@ -6,7 +6,7 @@ const hash=s=>createHash('sha256').update(s).digest('hex');
 const identity=()=>({id:crypto.randomUUID(),hash:hash(crypto.randomUUID())});
 function fixture(){
  const a=identity(),b=identity(),unsupported=identity(),stage=identity();
- const tables={epilogue_submissions:[{...a,details_token_hash:a.hash,outcome:'prequalified'},{...b,details_token_hash:b.hash,outcome:'needs_review'},{...unsupported,details_token_hash:unsupported.hash,outcome:'unsupported'}],epilogue_staging_submissions:[{...stage,details_token_hash:stage.hash,outcome:'prequalified'}],epilogue_documents:[],epilogue_staging_documents:[]};
+ const tables={epilogue_submissions:[{...a,details_token_hash:a.hash,outcome:'prequalified'},{...b,details_token_hash:b.hash,outcome:'needs_review'},{...unsupported,details_token_hash:unsupported.hash,outcome:'unsupported'}],epilogue_staging_submissions:[{...stage,details_token_hash:stage.hash,outcome:'prequalified'}],epilogue_documents:[],epilogue_staging_documents:[],epilogue_billing_setups:[],epilogue_staging_billing_setups:[]};
  const objects=new Map(),calls=[];
  async function request(input,options={}){
   const u=new URL(input);calls.push({path:u.pathname,options});const method=options.method||'GET';
@@ -16,7 +16,7 @@ function fixture(){
    if(method==='GET')return Response.json(rows.filter(matches));
    const data=JSON.parse(options.body);
    if(method==='POST'){
-    if(rows.some(row=>row.id===data.id||(row.submission_id===data.submission_id&&row.slot===data.slot&&data.slot)))return Response.json({error:'conflict'},{status:409});
+    if(rows.some(row=>(data.id&&row.id===data.id)||(data.request_id&&row.submission_id===data.submission_id)||(row.submission_id===data.submission_id&&row.slot===data.slot&&data.slot)))return Response.json({error:'conflict'},{status:409});
     const row={status:'pending',...data};rows.push(row);return Response.json([row]);
    }
    if(method==='PATCH'){const selected=rows.filter(matches);selected.forEach(row=>Object.assign(row,data));return Response.json(selected);}
@@ -92,4 +92,27 @@ test('operator downloads require a completed file and expire after 60 seconds',a
  const signed=await f.call({action:'admin_document',id:f.a.id,documentId:meta.documentId});assert.equal(signed.status,200);assert.equal(signed.body.expiresIn,60);assert.match(signed.body.downloadUrl,/&download=ownership.pdf$/);
  assert.equal(JSON.parse(f.calls.find(c=>c.path.includes('/object/sign/')).options.body).expiresIn,60);
  assert.equal((await f.call({action:'admin_document',id:f.b.id,documentId:meta.documentId})).status,404);
+});
+
+test('billing setup is limited to eligible staging QA and requires explicit consent',async()=>{
+ const f=fixture();assert.equal((await f.call({action:'billing_context',...f.a})).status,409);
+ assert.equal((await f.call({action:'billing_context',...f.stage},'stage')).status,409);
+ Object.assign(f.tables.epilogue_staging_submissions[0],{email:'qa@example.com',details_submitted_at:new Date().toISOString()});
+ assert.equal((await f.call({action:'billing_begin',...f.stage},'stage')).status,400);
+ const begun=await f.call({action:'billing_begin',...f.stage,consentVersion:'2026-12-07.test'},'stage');assert.equal(begun.status,200);assert.ok(begun.body.billing.request_id);
+ const retry=await f.call({action:'billing_begin',...f.stage,consentVersion:'2026-12-07.test'},'stage');assert.equal(retry.body.billing.request_id,begun.body.billing.request_id);
+ assert.equal((await f.call({action:'billing_context',...f.stage,hash:'0'.repeat(64)},'stage')).status,404);
+});
+test('billing associations are immutable and duplicate confirmations do not repeat completion',async()=>{
+ const f=fixture();Object.assign(f.tables.epilogue_staging_submissions[0],{email:'qa@example.com',details_submitted_at:new Date().toISOString()});
+ const begun=await f.call({action:'billing_begin',...f.stage,consentVersion:'2026-12-07.test'},'stage');const requestId=begun.body.billing.request_id;
+ const save={action:'billing_save',...f.stage,requestId};
+ assert.equal((await f.call({...save,step:'customer',customerId:'cus_QA'},'stage')).status,200);
+ assert.equal((await f.call({...save,step:'customer',customerId:'cus_other'},'stage')).status,409);
+ assert.equal((await f.call({...save,step:'session',sessionId:'cs_test_QA'},'stage')).status,200);
+ const completed={action:'billing_confirmed',id:f.stage.id,requestId,sessionId:'cs_test_QA',customerId:'cus_QA',setupIntentId:'seti_QA',paymentMethodId:'pm_QA'};
+ assert.equal((await f.call({...completed,customerId:'cus_other'},'stage')).status,409);
+ assert.equal((await f.call(completed,'stage')).status,200);const at=f.tables.epilogue_staging_billing_setups[0].confirmed_at;
+ assert.equal((await f.call(completed,'stage')).status,200);assert.equal(f.tables.epilogue_staging_billing_setups[0].confirmed_at,at);
+ assert.equal((await f.call({...save,step:'session',sessionId:'cs_test_another'},'stage')).body.billing.stripe_session_id,'cs_test_QA');
 });

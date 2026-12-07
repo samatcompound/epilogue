@@ -61,13 +61,13 @@ Nameservers are `coco.ns.cloudflare.com` and `tosana.ns.cloudflare.com`. All 13 
 
 Branch `launch-transaction-flow` adds investor/outside-funding/share-existence/transfer-permission screening, a populated transaction preview, and private investment-document uploads. Company operating condition does not disqualify a position. Screening is not final purchase acceptance. The preview displays the supplied buyer identity, a $1 purchase price, and a $99 completion fee; it creates no agreement, signature, payment, or tax result.
 
-Staging Worker version: `5368efab-f4ce-40b7-ad1b-89169c18e901`. Supabase bridge version 3 is shared by both environments and retains the existing intake actions. The production customer-facing Worker has not been updated with this branch.
+Staging Worker version: `cd3baf41-18e7-46f6-8e0e-5923daf37dcd`. Supabase bridge version 4 is shared by both environments and retains the existing intake actions. The production customer-facing Worker has not been updated with this branch.
 
 Uploads use `epilogue_documents` / `epilogue_staging_documents` metadata tables and private `epilogue-documents` / `epilogue-staging-documents` buckets. The submission capability is checked before issuing a two-hour, single-object upload URL. Storage paths contain generated identifiers, not user filenames. Clients cannot choose a bucket or overwrite a stored file. The application verifies stored size, declared media type, and a PDF/PNG/JPEG header before marking a file received. This is not malware scanning, ownership verification, or transfer approval. File bytes do not pass through Cloudflare or appear in application logs. Twenty files of up to 10 MB each are allowed per submission; this is a storage limit, not a limit on investment size or number of positions.
 
 Operators retrieve files through the existing JWT-protected `/api/submissions` endpoint. The server issues 60-second attachment download URLs. Public downloads and public database reads are denied. Possession of the investor's private link permits listing filenames and adding documents; it does not permit downloading existing records or reading previously submitted addresses.
 
-Verified December 7: 19 local test groups; 26 live intake/preview checks; 17 live upload checks; browser confirmation of the received-file list and an actual owner-authenticated download. Supabase advisors reported only informational findings: intentionally policy-free RLS tables deny browser roles, and unused email-queue indexes remain until the sender is enabled. No production investor data was used in tests.
+Verified December 7: 29 local test groups; 26 live intake/preview checks; 17 live upload checks; browser confirmation of the received-file list and an actual owner-authenticated download. Supabase advisors reported only informational findings: intentionally policy-free RLS tables deny browser roles, and unused email-queue indexes remain until the sender is enabled. No production investor data was used in tests.
 
 Run `npm run test:live` followed by `node tests/uploads-live.mjs` for the full synthetic staging check. The first script writes private synthetic test references to `/tmp/epilogue-live-qa-links.json`; the second consumes them. Do not replace those references with real customer data.
 
@@ -78,3 +78,16 @@ Run `npm run test:live` followed by `node tests/uploads-live.mjs` for the full s
 - Signatures: no signature provider connected; no execution documents or signature packets are being sent.
 - Gmail: notifications remain queued; no automatic message delivery has been activated.
 - Closing: no automated ownership acceptance, payout, fee charge, or closing certificate is enabled. These must be wired to verified provider events and tested before the site represents a completed purchase.
+
+
+### Stripe test checkout implementation
+
+Stripe SDK `23.2.0` is pinned with API version `2026-11-18.endive`. The deployment tool was upgraded to `4.171.1` to resolve the dependency advisories found during installation; the resulting dependency audit reported zero vulnerabilities.
+
+The staging-only `/api/billing/setup` route prepares a hosted Checkout Session in `setup` mode, which saves a payment method without charging it. It requires the investor capability, explicit test-storage consent, a prequalified submission with saved transaction details, and the synthetic email `qa@example.com`. Real customer records are not accepted by this test integration. Production environments and live Stripe keys are rejected in code.
+
+`/api/billing/status` verifies the saved session and SetupIntent against the submission, attempt, customer, mode, and successful setup status before recording readiness. `/api/stripe/webhook` uses the official SDK to verify the raw body, signature, and timestamp, then retrieves the authoritative session. Repeated confirmations are idempotent. Customer/session creation uses durable attempt IDs and Stripe idempotency keys. An interrupted attempt older than 23 hours requires reconciliation instead of silently creating another object. Expired, known checkout sessions can be replaced with a new attempt. Private submission tokens are retained in browser session storage for the return journey and are not sent to Stripe in return URLs or metadata.
+
+`epilogue_billing_setups` and `epilogue_staging_billing_setups` are private, RLS-enabled tables. Their presence does not enable production billing. No fee-charge action exists yet, and a saved card cannot mark a share sale complete.
+
+Activation still requires owner approval and creation of the scoped Stripe test key, storage as the staging Worker secret `STRIPE_SECRET_KEY`, a Stripe test webhook for `checkout.session.completed` pointing to `https://epilogue-staging.sam-6f3.workers.dev/api/stripe/webhook`, and its signing secret in `STRIPE_WEBHOOK_SECRET`. Configure both secrets through approved secret storage, never source files or chat. Then complete an actual Stripe-hosted test-card flow and verify the persisted setup and webhook retries. Those provider-connected checks have not yet been performed.
