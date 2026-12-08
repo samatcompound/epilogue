@@ -30,7 +30,7 @@ export async function ensureTestCheckout({stripe,billing,email,save}){
  const metadata={application_id:billing.submission_id,request_id:billing.request_id,environment:'epilogue_staging',consent_version:BILLING_CONSENT_VERSION};
  const returnUrl=STAGING_ORIGIN+'/billing-return?application='+billing.submission_id;
  const session=await stripe.checkout.sessions.create({
-  mode:'setup',customer:billing.stripe_customer_id,currency:'usd',payment_method_types:['card'],
+  mode:'setup',customer:billing.stripe_customer_id,currency:'usd',allowed_payment_method_types:['card'],
   client_reference_id:billing.submission_id,metadata,
   setup_intent_data:{metadata,description:'Epilogue test card setup. No real payment or share purchase.'},
   success_url:returnUrl,cancel_url:returnUrl+'&canceled=1',

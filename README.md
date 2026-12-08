@@ -73,7 +73,7 @@ Run `npm run test:live` followed by `node tests/uploads-live.mjs` for the full s
 
 ## Remaining launch integrations
 
-- Stripe live account: website correction submitted by the owner, in review; payments and payouts still paused when checked December 7. Test mode is available. A scoped test credential is being prepared, subject to owner approval.
+- Stripe live account: website correction submitted by the owner, in review; payments and payouts still paused when checked December 7. Live approval has not been reverified. The owner configured scoped test credentials in staging; hosted card setup and webhook delivery were verified December 8. This does not enable live fee collection.
 - Mercury: signed in; no API token created. Send Money access requires a fixed, allowlisted outbound IP. A hosting option and credential still need configuration. No bank money has moved.
 - Signatures: no signature provider connected; no execution documents or signature packets are being sent.
 - Gmail: notifications remain queued; no automatic message delivery has been activated.
@@ -90,4 +90,17 @@ The staging-only `/api/billing/setup` route prepares a hosted Checkout Session i
 
 `epilogue_billing_setups` and `epilogue_staging_billing_setups` are private, RLS-enabled tables. Their presence does not enable production billing. No fee-charge action exists yet, and a saved card cannot mark a share sale complete.
 
-Activation still requires owner approval and creation of the scoped Stripe test key, storage as the staging Worker secret `STRIPE_SECRET_KEY`, a Stripe test webhook for `checkout.session.completed` pointing to `https://epilogue-staging.sam-6f3.workers.dev/api/stripe/webhook`, and its signing secret in `STRIPE_WEBHOOK_SECRET`. Configure both secrets through approved secret storage, never source files or chat. Then complete an actual Stripe-hosted test-card flow and verify the persisted setup and webhook retries. Those provider-connected checks have not yet been performed.
+The owner configured `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` as encrypted staging Worker secrets, without revealing their values to the assistant. The test webhook listens to `checkout.session.completed` at `https://epilogue-staging.sam-6f3.workers.dev/api/stripe/webhook`. Keep both secrets in approved secret storage, never source files or chat.
+
+### December 8 provider-connected verification
+
+Verified on staging deployment `6e294ba8-6cfd-4e00-a495-e9b7c8e2b009`:
+
+- Corrected Checkout Session creation to use `allowed_payment_method_types`, as required by API version `2026-11-18.endive`. All 29 local test groups passed before deployment. Stripe rejected the first attempt before creating a session. After inspecting that failed request, its synthetic staging attempt ID was reset once while retaining the existing customer; this reconciliation is not an automatic retry policy.
+- The owner completed the hosted synthetic card setup. The return page displayed that the card was saved without charging a payment or completing a share sale.
+- [Stripe event delivery](https://dashboard.stripe.com/acct_1SC2HaBwn1yYAPUy/test/workbench/webhooks/we_1UkBn8Bwn1yYAPUyuoFdIF1v/events): event `evt_1UkUezBwn1yYAPUyAlkxJGL7` returned HTTP 200 with `received: true` at 3:06:51 PM EST. The payload reported `livemode: false`, `mode: setup`, `status: complete`, `payment_intent: null`, and `payment_status: no_payment_required`.
+- Supabase stored one ready setup for synthetic submission `9ff570ec-a781-4798-b2ae-e77b7832a753`, with the expected customer, session, SetupIntent, and payment-method identifiers. Its original `confirmed_at` is `2026-12-08T20:06:51.612Z`.
+- Manually resent the same Stripe event at 3:08:26 PM EST. It again returned HTTP 200. A browser retry returned “Your test card is already saved.” The database identifiers and original confirmation timestamp remained unchanged.
+- `node tests/billing-live.mjs` passed 11 deployed checks: readiness, six concurrent completed-setup retries, missing-consent rejection, incorrect-capability rejection, cross-origin rejection, and forged-webhook rejection. A final database query confirmed one unchanged setup. This script requires the existing synthetic QA reference file and a completed hosted setup; it never reads Stripe credentials or submits card details.
+
+These checks cover saved-card setup and confirmation. They do not test a $99 charge, a $1 payout, signature delivery, transfer validity, or completed share purchase. Live billing remains disabled.

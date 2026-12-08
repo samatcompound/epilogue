@@ -17,7 +17,7 @@ test('billing refuses production, missing keys, live keys, and non-QA data',asyn
 test('checkout saves a card with no charge and does not send private capability links',async()=>{
  const b=billing();b.stripe_customer_id=null;const f=fixture(b);
  const result=await ensureTestCheckout({...f,billing:b,email:'qa@example.com'});assert.equal(result.status,'pending');
- const created=f.calls.find(c=>c.type==='session');assert.equal(created.data.mode,'setup');assert.equal(created.data.currency,'usd');assert.deepEqual(created.data.payment_method_types,['card']);assert.equal(created.data.line_items,undefined);assert.equal(created.data.amount,undefined);
+ const created=f.calls.find(c=>c.type==='session');assert.equal(created.data.mode,'setup');assert.equal(created.data.currency,'usd');assert.deepEqual(created.data.allowed_payment_method_types,['card']);assert.equal(created.data.payment_method_types,undefined);assert.equal(created.data.line_items,undefined);assert.equal(created.data.amount,undefined);
  assert.equal(created.data.success_url,STAGING_ORIGIN+'/billing-return?application='+b.submission_id);assert.equal(created.data.success_url.includes('#'),false);
  assert.equal(created.options.idempotencyKey,'epilogue-checkout-'+b.request_id);assert.equal(f.calls.find(c=>c.type==='customer').options.idempotencyKey,'epilogue-customer-'+b.request_id);
  assert.equal(b.stripe_session_id,'cs_test_QA');assert.equal(result.testMode,true);
