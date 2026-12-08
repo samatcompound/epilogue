@@ -35,3 +35,9 @@ test('test billing and webhook routes remain closed without credentials',async()
  assert.equal((await worker.fetch(post('/api/billing/setup',sample(),{Origin:'https://evil.invalid'}),env)).status,403);
  const html=await (await worker.fetch(new Request('https://test.invalid/next-steps'),env)).text();assert.equal(html.includes('id="billing-test"'),false);
 });
+test('closing mutations cannot be requested through a public or forged owner session',async()=>{
+ for(const operation of ['closing_status','closing_prepare','closing_test_event','completion_fee']){
+  const response=await worker.fetch(post('/api/submissions',{id:crypto.randomUUID(),operation,kind:'transfer_completed',syntheticTest:true},{'Cf-Access-Jwt-Assertion':'forged'}),env);
+  assert.equal(response.status,403);
+ }
+});

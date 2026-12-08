@@ -38,9 +38,11 @@ The project was paused and restored during migration. Confirm a plan/operational
 
 The migration in this repository adds staging tables and the atomic details notification trigger to the existing production schema. It is not a fresh-database baseline. The earlier production schema is retained in `supabase/reference/initial-schema.sql` for recovery review; do not rerun it on the current project.
 
-## Notifications: unfinished integration
+## Notifications: sender implemented, authorization pending
 
-Notifications are queued, not delivered. Google Workspace Gmail OAuth credentials and a sending worker still need to be configured and tested. Do not infer delivery from a pending outbox row. Existing production rows are earlier synthetic QA records; review these before activating any queue consumer. Staging events must never be consumed by the production sender.
+Notifications are queued, not delivered. The staging Worker now contains a Gmail OAuth sender and a five-minute schedule. Delivery remains disabled until Google authorization is configured. It requires encrypted `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, and `GMAIL_REFRESH_TOKEN`, plus `GMAIL_DELIVERY_ENABLED=true` and an explicit ISO `GMAIL_START_AT` cutoff. Use the Gmail send scope and authorize `sam@trycompound.com`. No credentials belong in source, logs, or chat. Production has no delivery schedule.
+
+Claims are atomic and restricted to staging queue entries newer than the cutoff. A successful send stores Gmail's message ID. Clear authorization/rate-limit rejections can retry up to five attempts. A timeout, uncertain response, or crashed delivery remains held for reconciliation because Gmail does not offer a send idempotency key. A stable Message-ID helps investigation but is not treated as deduplication. Existing synthetic queue entries must be reviewed before choosing the cutoff. Do not infer delivery from a pending outbox row.
 
 ## Verification
 
@@ -74,10 +76,10 @@ Run `npm run test:live` followed by `node tests/uploads-live.mjs` for the full s
 ## Remaining launch integrations
 
 - Stripe live account: website correction submitted by the owner, in review; payments and payouts still paused when checked December 7. Live approval has not been reverified. The owner configured scoped test credentials in staging; hosted card setup and webhook delivery were verified December 8. This does not enable live fee collection.
-- Mercury: signed in; no API token created. Send Money access requires a fixed, allowlisted outbound IP. A hosting option and credential still need configuration. No bank money has moved.
-- Signatures: no signature provider connected; no execution documents or signature packets are being sent.
-- Gmail: notifications remain queued; no automatic message delivery has been activated.
-- Closing: no automated ownership acceptance, payout, fee charge, or closing certificate is enabled. These must be wired to verified provider events and tested before the site represents a completed purchase.
+- Mercury: no API token connected. A sandbox adapter exists, but direct Send Money requires a fixed, allowlisted outbound IP for production. Account eligibility, recipient onboarding, credential storage, payout verification, and failed/returned-payment handling remain. No bank money has moved.
+- Signatures: SignWell is the working provider choice, pending account access. A test-only draft adapter exists. Final execution documents, a configured template, signature sending, verified completion events, and signed-PDF/audit-trail storage remain. No signature packet has been sent.
+- Gmail: sender and queue handling are implemented for staging. Workspace authorization and an actual delivery test remain.
+- Closing: the staging test harness accepts explicitly synthetic evidence only. Provider adapters cannot yet advance a real purchase. Verified ownership/transfer acceptance, required permissions, executed documents, consideration delivery, closing records, and customer delivery must be connected before real completion is enabled.
 
 
 ### Stripe test checkout implementation
@@ -88,7 +90,7 @@ The staging-only `/api/billing/setup` route prepares a hosted Checkout Session i
 
 `/api/billing/status` verifies the saved session and SetupIntent against the submission, attempt, customer, mode, and successful setup status before recording readiness. `/api/stripe/webhook` uses the official SDK to verify the raw body, signature, and timestamp, then retrieves the authoritative session. Repeated confirmations are idempotent. Customer/session creation uses durable attempt IDs and Stripe idempotency keys. An interrupted attempt older than 23 hours requires reconciliation instead of silently creating another object. Expired, known checkout sessions can be replaced with a new attempt. Private submission tokens are retained in browser session storage for the return journey and are not sent to Stripe in return URLs or metadata.
 
-`epilogue_billing_setups` and `epilogue_staging_billing_setups` are private, RLS-enabled tables. Their presence does not enable production billing. No fee-charge action exists yet, and a saved card cannot mark a share sale complete.
+`epilogue_billing_setups` and `epilogue_staging_billing_setups` are private, RLS-enabled tables. Their presence does not enable production billing. A saved card cannot mark a share sale complete. The staging-only completion fee is described below.
 
 The owner configured `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` as encrypted staging Worker secrets, without revealing their values to the assistant. The test webhook listens to `checkout.session.completed` at `https://epilogue-staging.sam-6f3.workers.dev/api/stripe/webhook`. Keep both secrets in approved secret storage, never source files or chat.
 
@@ -104,3 +106,35 @@ Verified on staging deployment `6e294ba8-6cfd-4e00-a495-e9b7c8e2b009`:
 - `node tests/billing-live.mjs` passed 11 deployed checks: readiness, six concurrent completed-setup retries, missing-consent rejection, incorrect-capability rejection, cross-origin rejection, and forged-webhook rejection. A final database query confirmed one unchanged setup. This script requires the existing synthetic QA reference file and a completed hosted setup; it never reads Stripe credentials or submits card details.
 
 These checks cover saved-card setup and confirmation. They do not test a $99 charge, a $1 payout, signature delivery, transfer validity, or completed share purchase. Live billing remains disabled.
+
+### December 8 completion fee and closing integrations
+
+Current staging Worker: `24d66f09-ce93-4378-9e63-b419506ddda5`. Shared Supabase bridge: version 6. The production Worker remains on its earlier release.
+
+The owner-only staging inbox now exposes a synthetic closing sequence for `qa@example.com` submissions with a saved card. Preparation freezes the submitted transaction details. The database requires four ordered, unique evidence events: review, both signatures completed, $1 consideration settled, and transfer completed. These test events simulate the closing; they do not prove an actual transaction. The final test event triggers a $99 Stripe test charge. Public requests and forged administrator sessions cannot invoke these actions.
+
+The fee table permits one fixed $99 USD fee per closing/submission. Collection creates an unconfirmed Stripe PaymentIntent, validates it, and persists its identifier before confirming it off-session. Retries reuse that same intent and stable idempotency keys. Lost confirmations are reconciled against Stripe. A lost creation older than 23 hours requires reconciliation. Declined, authentication-required, processing, or canceled intents are recorded without creating another charge. A successful fee and its original timestamp cannot be overwritten by a later stale event.
+
+The handler supports `payment_intent.succeeded`, `payment_intent.payment_failed`, `payment_intent.processing`, `payment_intent.requires_action`, and `payment_intent.canceled`. These events still need to be added to the existing Stripe test webhook destination; it currently subscribes only to `checkout.session.completed`. Incoming events must pass signature verification and match the persisted fee, customer, payment method, amount, currency, environment, and closing. The handler re-reads Stripe's object rather than accepting a callback's status alone.
+
+Verification completed:
+
+- 46 local tests passed, including early-charge rejection, repeated/lost-response handling, decline/authentication states, provider identity matching, signature-draft isolation, payout idempotency payloads, notification retries, and administrator authentication.
+- `tests/closing-database.sql` passed against Supabase inside a rolled-back transaction: early/out-of-order close rejection, frozen details, role privileges, duplicate events/fees, immutable PaymentIntent, and sticky successful state.
+- `tests/notifications-database.sql` passed inside a rolled-back transaction: single claim, attempt matching, and immutable sent state.
+- 26 deployed intake/preview/security checks passed after the latest shared bridge deployment.
+- Supabase security, performance, and health checks completed with no warning-or-critical issues.
+
+Not yet verified: an actual $99 Stripe test charge or its payment webhook. The saved synthetic card remains ready, with no closing or fee row. The signed-in Chrome window was unavailable during this test attempt. Reopen it to run the prepared owner-only sequence, inspect Stripe's response, replay the event, and verify one unchanged fee and original paid timestamp in Supabase. Never mark this test passed from mocked results alone.
+
+`src/closing-providers.mjs` contains adapters, not a complete provider workflow. SignWell creation uses `test_mode: true` and `draft: true`, so it cannot send invitations. It requires `SIGNWELL_API_KEY` and a template with Seller/Buyer placeholders and the named API fields in `signatureDraftPayload`. Creation is not automatically retried when the result is uncertain. A subsequent send must explicitly retain test mode, per SignWell's API. Mercury requests use only `api-sandbox.mercury.com`, a fixed $1 ACH amount, and a persisted attempt ID as the idempotency key. They require `MERCURY_SANDBOX_TOKEN`, sandbox account/recipient IDs, and durable workflow wiring before use. A bank's `sent` status alone cannot complete a share transfer or trigger the fee.
+
+### Release work beyond integrations
+
+1. Finalize executable purchase/assignment documents and the exact transfer acceptance policy, including required consent and the beneficial-ownership route's limits. Existing review documents are drafts; public templates do not establish that a particular sale is valid.
+2. Connect provider events to the frozen closing record and archive signed documents, evidence, payout confirmation, and closing receipt. Replace synthetic evidence with verified production evidence before enabling live fees.
+3. Implement customer recovery for expired/declined signatures, failed or returned payouts, and card authentication or decline after a completed purchase. A failed service-fee charge must not silently undo an already completed purchase.
+4. Finalize customer fee authorization, terms/privacy, completion wording, status updates, and downloadable closing records. Review tax claims against what the completed transaction and evidence actually support.
+5. Configure production credentials after account approval; establish stuck-job alerts, reconciliation/refund procedures, retention, and a tested backup/restore path. Run the complete customer journey and failure cases before promoting this branch to production.
+
+Provider references: [Stripe PaymentIntents](https://docs.stripe.com/api/payment_intents/create), [off-session payment setup](https://docs.stripe.com/payments/save-and-reuse), [SignWell template drafts](https://developers.signwell.com/reference/createdocumentfromtemplate), [SignWell send](https://developers.signwell.com/reference/senddocument), [Mercury sandbox](https://docs.mercury.com/docs/using-mercury-sandbox), [Mercury sending requirements](https://docs.mercury.com/docs/send-money), and [Gmail delivery](https://developers.google.com/workspace/gmail/api/guides/sending).

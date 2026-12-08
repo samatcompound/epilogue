@@ -1,0 +1,2 @@
+revoke all on public.epilogue_staging_closings,public.epilogue_staging_closing_events,public.epilogue_staging_completion_fees from service_role;
+grant select on public.epilogue_staging_closings,public.epilogue_staging_closing_events,public.epilogue_staging_completion_fees to service_role;

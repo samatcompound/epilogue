@@ -1,5 +1,7 @@
 import {BillingError,BILLING_CONSENT_VERSION,stripeClient,ensureTestCheckout,confirmedSetup,verifyStripeWebhook} from './billing.mjs';
 import {billingReturn} from './billing-return';
+import {collectCompletionFee} from './completion-fee.mjs';
+import {deliverNotifications} from './notifications.mjs';
 import {transactionPreview} from './transaction-preview.mjs';
 import {home} from './home';
 import {GET as nextPage} from './next';
@@ -8,7 +10,7 @@ import {portal} from './portal';
 import {qualify} from './qualification.mjs';
 import {createRemoteJWKSet,jwtVerify} from 'jose';
 
-type Env={ASSETS:Fetcher;INTAKE_LIMITER:RateLimit;EPILOGUE_BRIDGE_URL:string;EPILOGUE_BRIDGE_SECRET:string;ADMIN_EMAIL:string;ACCESS_ISSUER?:string;ACCESS_AUD?:string;ENVIRONMENT:string;STRIPE_SECRET_KEY?:string;STRIPE_WEBHOOK_SECRET?:string};
+type Env={ASSETS:Fetcher;INTAKE_LIMITER:RateLimit;EPILOGUE_BRIDGE_URL:string;EPILOGUE_BRIDGE_SECRET:string;ADMIN_EMAIL:string;ACCESS_ISSUER?:string;ACCESS_AUD?:string;ENVIRONMENT:string;STRIPE_SECRET_KEY?:string;STRIPE_WEBHOOK_SECRET?:string;GMAIL_CLIENT_ID?:string;GMAIL_CLIENT_SECRET?:string;GMAIL_REFRESH_TOKEN?:string;GMAIL_DELIVERY_ENABLED?:string;GMAIL_START_AT?:string};
 class HttpError extends Error {constructor(public status:number,message:string){super(message)}}
 const idOK=(x:any)=>typeof x.id==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x.id)&&typeof x.token==='string'&&/^[a-f0-9]{64}$/.test(x.token);
 const json=(x:any,status=200)=>Response.json(x,{status});
@@ -32,7 +34,14 @@ async function route(r:Request,env:Env){const path=new URL(r.url).pathname;if(r.
  if(r.method!=='POST'||!['/api/applications','/api/details','/api/result','/api/documents/init','/api/documents/complete','/api/documents/list','/api/submissions','/api/billing/setup','/api/billing/status'].includes(path))return json({error:'Not found'},404);
  const origin=r.headers.get('origin');if(origin&&origin!==new URL(r.url).origin)throw new HttpError(403,'Origin not allowed.');
  const key=await hash(path+':'+(r.headers.get('cf-connecting-ip')||'unknown'));if(!(await env.INTAKE_LIMITER.limit({key})).success)throw new HttpError(429,'Please try again in a minute.');
- const x=await body(r);if(path==='/api/submissions'){if(!await isAdmin(r,env))throw new HttpError(403,'Administrator sign-in is required.');if(typeof x.id!=='string'||!/^[a-f0-9-]{36}$/.test(x.id)||!['documents','download'].includes(x.operation))throw new HttpError(400,'Invalid document request.');return json(await bridge(env,{action:x.operation==='documents'?'admin_documents':'admin_document',id:x.id,documentId:x.documentId}));}if(!idOK(x))throw new HttpError(400,'Invalid submission link.');
+ const x=await body(r);if(path==='/api/submissions'){
+  if(!await isAdmin(r,env))throw new HttpError(403,'Administrator sign-in is required.');
+  if(x.operation==='deliver_notifications')return json(await deliverNotifications(env,(payload:any)=>bridge(env,payload)));
+  if(typeof x.id!=='string'||!/^[a-f0-9-]{36}$/.test(x.id))throw new HttpError(400,'Invalid submission.');
+  if(['closing_status','closing_prepare','closing_test_event','completion_fee'].includes(x.operation))return closingRoute(x,env);
+  if(!['documents','download'].includes(x.operation))throw new HttpError(400,'Invalid document request.');
+  return json(await bridge(env,{action:x.operation==='documents'?'admin_documents':'admin_document',id:x.id,documentId:x.documentId}));
+ }if(!idOK(x))throw new HttpError(400,'Invalid submission link.');
  if(path==='/api/billing/setup'||path==='/api/billing/status')return billingRoute(path,x,env);
  if(path==='/api/applications'){const a=answers(x);const q=qualify({...a,instrument:a.holding,owner:a.owner==='direct'?'individual':a.owner==='other'?'unknown':'entity',issuer:a.issuerType==='yes'?'delaware_c_corp':a.issuerType==='no'?'other':'unknown',documents:a.records});const saved=await bridge(env,{action:'save',row:{id:x.id,email:a.email,answers:a,outcome:q.outcome,reason_codes:q.reasons,rules_version:q.rulesVersion,consent_version:a.consentVersion,availability_opt_in:a.availabilityOptIn,details_token_hash:await hash(x.token)}});return json({id:saved.id,outcome:saved.outcome,reasons:saved.reason_codes,nextPath:'/next-steps#'+saved.id+'.'+x.token},201)}
  if(path==='/api/result')return json(await bridge(env,{action:'result',id:x.id,hash:await hash(x.token)}));
@@ -43,6 +52,24 @@ async function route(r:Request,env:Env){const path=new URL(r.url).pathname;if(r.
 async function recordSetup(env:Env,billing:any,result:any){
  if(result.status==='ready')await bridge(env,{action:'billing_confirmed',id:billing.submission_id,requestId:billing.request_id,sessionId:billing.stripe_session_id,customerId:billing.stripe_customer_id,setupIntentId:result.setupIntentId,paymentMethodId:result.paymentMethodId});
  return {status:result.status,testMode:true};
+}
+async function feeForCompletedPurchase(env:Env,id:string,confirm=true){
+ const stripe=stripeClient(env);
+ const {closing,fee}=await bridge(env,{action:'closing_command',command:confirm?'fee_begin':'context',id});
+ if(!fee)return {status:'not_started',testMode:true};
+ return collectCompletionFee({stripe,closing,fee,confirm,save:async(update:any)=>bridge(env,{action:'closing_command',command:'fee_save',id,feeId:fee.id,...update})});
+}
+async function closingRoute(x:any,env:Env){
+ if(env.ENVIRONMENT!=='staging')throw new HttpError(409,'Closing tests are staging only.');
+ if(x.operation==='completion_fee')return json(await feeForCompletedPurchase(env,x.id));
+ const command=x.operation==='closing_status'?'context':x.operation==='closing_prepare'?'prepare':'test_event';
+ if(command==='test_event'&&x.syntheticTest!==true)throw new HttpError(400,'Confirm this is a synthetic closing test.');
+ const result=await bridge(env,{action:'closing_command',command,id:x.id,kind:x.kind});
+ if(result.closing?.state==='completed'){
+  const fee=await feeForCompletedPurchase(env,x.id,command==='test_event');
+  return json({...result,feeResult:fee});
+ }
+ return json(result);
 }
 async function billingRoute(path:string,x:any,env:Env){
  const stripe=stripeClient(env);const identity={id:x.id,hash:await hash(x.token)};
@@ -67,6 +94,15 @@ async function stripeWebhook(r:Request,env:Env){
  const raw=new Uint8Array(size);let offset=0;for(const part of chunks){raw.set(part,offset);offset+=part.length;}
  const event=await verifyStripeWebhook(stripe,new TextDecoder().decode(raw),r.headers.get('Stripe-Signature'),env.STRIPE_WEBHOOK_SECRET);
  if(event.livemode!==false)throw new HttpError(400,'Unexpected payment environment.');
+ if(['payment_intent.succeeded','payment_intent.payment_failed','payment_intent.processing','payment_intent.requires_action','payment_intent.canceled'].includes(event.type)){
+  const intent=event.data.object;
+  if(intent.metadata?.environment!=='epilogue_staging'||intent.metadata?.purpose!=='completion_fee')return json({received:true});
+  const id=intent.metadata.application_id;
+  const {closing,fee}=await bridge(env,{action:'closing_command',command:'context',id});
+  if(!fee||fee.id!==intent.metadata.fee_id||fee.stripe_payment_intent_id!==intent.id)throw new HttpError(409,'Fee notification does not match a saved payment.');
+  await collectCompletionFee({stripe,closing,fee,confirm:false,save:async(update:any)=>bridge(env,{action:'closing_command',command:'fee_save',id,feeId:fee.id,...update})});
+  return json({received:true});
+ }
  if(event.type!=='checkout.session.completed')return json({received:true});
  const session=event.data.object;
  if(session.metadata?.environment!=='epilogue_staging'||session.mode!=='setup')return json({received:true});
@@ -75,4 +111,4 @@ async function stripeWebhook(r:Request,env:Env){
  return json({received:true});
 }
 
-export default {async fetch(r:Request,env:Env){let response:Response;try{response=await route(r,env)}catch(e){const status=e instanceof HttpError||e instanceof BillingError?e.status:503;if(status>=500)console.error('request_failed',{path:new URL(r.url).pathname,status});response=json({error:e instanceof HttpError||e instanceof BillingError?e.message:'Service temporarily unavailable. Please retry.'},status)}const out=new Response(response.body,response);out.headers.set('Cache-Control','no-store');out.headers.set('X-Content-Type-Options','nosniff');out.headers.set('Referrer-Policy','no-referrer');out.headers.set('X-Frame-Options','DENY');out.headers.set('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://naytmpjcvbbqgkapxuou.supabase.co; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");out.headers.set('Permissions-Policy','camera=(), microphone=(), geolocation=()');return out}};
+export default {async scheduled(_controller:unknown,env:Env){try{await deliverNotifications(env,(payload:any)=>bridge(env,payload));}catch{console.error('notification_delivery_failed');}},async fetch(r:Request,env:Env){let response:Response;try{response=await route(r,env)}catch(e){const status=e instanceof HttpError||e instanceof BillingError?e.status:503;if(status>=500)console.error('request_failed',{path:new URL(r.url).pathname,status});response=json({error:e instanceof HttpError||e instanceof BillingError?e.message:'Service temporarily unavailable. Please retry.'},status)}const out=new Response(response.body,response);out.headers.set('Cache-Control','no-store');out.headers.set('X-Content-Type-Options','nosniff');out.headers.set('Referrer-Policy','no-referrer');out.headers.set('X-Frame-Options','DENY');out.headers.set('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://naytmpjcvbbqgkapxuou.supabase.co; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");out.headers.set('Permissions-Policy','camera=(), microphone=(), geolocation=()');return out}};

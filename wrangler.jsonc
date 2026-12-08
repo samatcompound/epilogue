@@ -50,7 +50,12 @@
           }
         }
       ],
-      "routes": []
+      "routes": [],
+      "triggers": {
+        "crons": [
+          "*/5 * * * *"
+        ]
+      }
     }
   },
   "routes": [

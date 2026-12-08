@@ -20,6 +20,15 @@ async function load(){try{
    message.textContent=documents.length+' document uploads. Files are submitted records, not verified ownership evidence.';
   }catch(error){message.textContent=error.message;}finally{show.disabled=false;}};
   card.append(summary,p,show,message,files);list.append(card);
+  if(location.hostname==='epilogue-staging.sam-6f3.workers.dev'&&x.email==='qa@example.com'&&x.outcome==='prequalified'){
+   const panel=document.createElement('section'),title=document.createElement('h3'),result=document.createElement('pre');
+   title.textContent='Synthetic closing test';result.setAttribute('role','status');
+   const notice=document.createElement('p');notice.textContent='Staging only. These controls simulate closing evidence. They cannot sign an agreement, transfer shares, or move bank money. The final simulated transfer triggers a $99 Stripe test charge using the saved test card.';
+   panel.append(title,notice);
+   const actions=[['Check closing status','closing_status'],['Prepare test closing','closing_prepare'],['Simulate ownership and transfer review','closing_test_event','reviewed'],['Simulate both parties signing','closing_test_event','signatures_completed'],['Simulate $1 payout settled','closing_test_event','purchase_price_settled'],['Complete simulated purchase and test $99 fee','closing_test_event','transfer_completed'],['Retry completion fee','completion_fee']];
+   for(const [label,operation,kind]of actions){const button=document.createElement('button');button.type='button';button.className='text-button';button.textContent=label;button.onclick=async()=>{button.disabled=true;result.textContent='Checking…';try{const response=await documentRequest({id:x.id,operation,kind,syntheticTest:true});result.textContent=JSON.stringify(response,null,2);}catch(error){result.textContent=error.message;}finally{button.disabled=false;}};panel.append(button,document.createElement('br'));}
+   panel.append(result);card.append(panel);
+  }
  }
  status.textContent=d.submissions.length+' submissions. Email notifications remain queued until Gmail is connected.';
  }catch(e){status.textContent=e.message;}}

@@ -34,6 +34,21 @@ export function createHandler({hashes, url, serviceKey, request = fetch}) {
   }
   try {
    const x = await r.json();
+   if(['notification_claim','notification_finish'].includes(x.action)){
+    if(table!=='epilogue_staging_submissions')throw new RequestError(409,'Notification delivery is staging only.');
+    const claim=x.action==='notification_claim';
+    const args=claim?{p_start_at:x.startAt}:{p_id:x.id,p_attempt:x.attempt,p_status:x.status,p_provider_id:x.providerId??null,p_error:x.error??null};
+    const response=await request(url+'/rest/v1/rpc/'+(claim?'epilogue_staging_claim_notification':'epilogue_staging_finish_notification'),{method:'POST',headers,body:JSON.stringify(args),signal:AbortSignal.timeout(10000)});
+    if(!response.ok)throw new RequestError(503,'Notification queue update failed.');
+    return respond(await response.json());
+   }
+   if(x.action==='closing_command') {
+    if(table!=='epilogue_staging_submissions')throw new RequestError(409,'Closing tests are staging only.');
+    if(!uuid(x.id)||!['context','prepare','test_event','fee_begin','fee_save'].includes(x.command))throw new RequestError(400,'Invalid closing command.');
+    const result=await request(url+'/rest/v1/rpc/epilogue_staging_closing_command',{method:'POST',headers,body:JSON.stringify({p_action:x.command,p_submission_id:x.id,p_kind:x.kind??null,p_fee_id:x.feeId??null,p_intent_id:x.paymentIntentId??null,p_status:x.status??null}),signal:AbortSignal.timeout(10000)});
+    if(!result.ok){const error=await result.json();if(error.code==='P0001')throw new RequestError(409,error.message);throw new RequestError(503,'Unable to update closing state.');}
+    return respond(await result.json());
+   }
    if(x.action?.startsWith('billing_') && table !== 'epilogue_staging_submissions') throw new RequestError(409,'Billing is currently available for staging tests only.');
    if(x.action === 'billing_lookup' || x.action === 'billing_confirmed') {
     if(!uuid(x.id)||!uuid(x.requestId)||!/^cs_test_[a-zA-Z0-9]+$/.test(x.sessionId||''))throw new RequestError(400,'Invalid billing reference.');
